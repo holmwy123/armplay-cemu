@@ -1,0 +1,92 @@
+name: ArmPlay build (Android, Stacked layout)
+
+# ArmPlay's own build of this core: upstream's latest "libretro" branch with the Stacked screen layout added
+# (armplay/apply_patch.py), built for Android arm64 only and published as the release "armplay-latest", where ArmPlay
+# downloads it from. Runs every Monday (picking up upstream's changes by itself), when this repo changes, or by hand
+# (Actions > ArmPlay build > Run workflow). This repo holds only the patch and this workflow; the core's source is always upstream's.
+
+on:
+  push:
+    branches: [ main ]
+    paths-ignore: [ '**.md' ]
+  schedule:
+    - cron: '17 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  VCPKG_ROOT: "${{github.workspace}}/dependencies/vcpkg"
+
+jobs:
+  android:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    steps:
+      - name: "Checkout upstream's latest"
+        uses: actions/checkout@v6
+        with:
+          repository: WizzardSK/cemu-libretro
+          ref: libretro
+          submodules: "recursive"
+          fetch-depth: 1
+
+      - name: "Checkout this repo (ArmPlay's patch and this workflow)"
+        uses: actions/checkout@v6
+        with:
+          path: armplay-repo
+
+      - name: "Has upstream changed since the last ArmPlay build?"
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          now=$(git rev-parse HEAD)
+          patch=$(sha1sum armplay-repo/armplay/apply_patch.py | cut -c1-12)
+          echo "key=$now-$patch" >> "$GITHUB_OUTPUT"
+          last=$(gh release view armplay-latest --repo "$GITHUB_REPOSITORY" --json body -q .body 2>/dev/null | grep -o 'build-key: [0-9a-f-]*' | cut -d' ' -f2 || true)
+          if [ "$last" = "$now-$patch" ] && [ "${{ github.event_name }}" = "schedule" ]; then echo "same=true" >> "$GITHUB_OUTPUT"; else echo "same=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: "Add the Stacked layout"
+        if: steps.check.outputs.same != 'true'
+        run: python3 armplay-repo/armplay/apply_patch.py
+
+      - name: "Install host dependencies"
+        if: steps.check.outputs.same != 'true'
+        run: |
+          sudo apt update -qq
+          sudo apt install -y --no-install-recommends nasm autoconf automake libtool pkg-config python3 ninja-build
+
+      - name: "Bootstrap vcpkg"
+        if: steps.check.outputs.same != 'true'
+        run: bash ./dependencies/vcpkg/bootstrap-vcpkg.sh
+
+      - name: "Configure"
+        if: steps.check.outputs.same != 'true'
+        run: |
+          cmake -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_LIBRETRO=ON -DENABLE_BLUEZ=OFF -DENABLE_FERAL_GAMEMODE=OFF -DENABLE_WAYLAND=OFF -DENABLE_DISCORD_RPC=OFF \
+            -DVCPKG_TARGET_TRIPLET=arm64-android -DVCPKG_HOST_TRIPLET=x64-linux \
+            -DANDROID_PLATFORM=android-28 \
+            -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake \
+            -DANDROID_STL=c++_static -DANDROID_ABI=arm64-v8a \
+            . -Bbuild/android-arm64-v8a
+
+      - name: "Build"
+        if: steps.check.outputs.same != 'true'
+        run: cmake --build build/android-arm64-v8a --target cemu_libretro --config Release -- -j $(nproc)
+
+      - name: "Publish for ArmPlay"
+        if: steps.check.outputs.same != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv bin/cemu_libretro.so cemu_libretro_android.so
+          zip -9 cemu_libretro_android.so.zip cemu_libretro_android.so
+          # the changed source files, as built (MPL-2.0: changes to the core are shared like the core itself)
+          git diff > armplay-stacked-layout.diff
+          zip -9 source-changes.zip armplay-stacked-layout.diff src/libretro/LibretroDRC.h src/libretro/CemuLibretro.cpp src/libretro/libretro_core_options.h src/Cafe/HW/Latte/Renderer/Vulkan/VulkanRenderer.cpp
+          notes="Cemu libretro core for ArmPlay (Android arm64): upstream WizzardSK/cemu-libretro $(git rev-parse --short HEAD) with the Stacked screen layout. build-key: ${{ steps.check.outputs.key }}"
+          gh release delete armplay-latest --repo "$GITHUB_REPOSITORY" --cleanup-tag -y 2>/dev/null || true
+          gh release create armplay-latest cemu_libretro_android.so.zip source-changes.zip --repo "$GITHUB_REPOSITORY" --title "ArmPlay build" --notes "$notes" --latest
