@@ -59,6 +59,13 @@ edit(vr, "\tif (!padView && !LatteTexture_graphicPackSetsResolution())\n\t\tLibr
      "\tif (!padView && !LatteTexture_graphicPackSetsResolution())\n\t\tLibretroDRC_DefaultOutputSize(width, height);\n"
      "\tif (!padView && LibretroDRC_Stacked())\n\t\theight *= 2;          // the GamePad picture under the TV picture, at the same size\n")
 
+# Stacked shows both screens at once, like Side by Side / Top Bottom / Picture in Picture: each scan-out goes to its own place,
+# TV first then GamePad. (Left out of this list, the single-screen routing put the GamePad's picture in both places)
+edit("src/Cafe/HW/Latte/Core/LatteRenderTarget.cpp",
+     "\t\tg_libretroScreenLayout == LibretroScreenLayout::PictureInPicture;\n",
+     "\t\tg_libretroScreenLayout == LibretroScreenLayout::PictureInPicture ||\n"
+     "\t\tg_libretroScreenLayout == LibretroScreenLayout::Stacked;\n")
+
 # the option's choices
 opts = "src/libretro/libretro_core_options.h"
 s = open(opts, encoding="utf-8").read()
